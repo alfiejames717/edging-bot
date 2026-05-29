@@ -39,6 +39,26 @@ void OnTick() {
           }
         }
 
+        // If Stop Loss and Take Profit are not set for this entry/position, set them
+        double currentSL = PositionGetDouble(POSITION_SL);
+        double currentTP = PositionGetDouble(POSITION_TP);
+        if (currentSL == 0 && currentTP == 0) {
+          double sl = 0;
+          double tp = 0;
+          if (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) {
+            sl = (StopLossPips > 0) ? NormalizeDouble(entry - (StopLossPips * PipSize), _Digits) : 0;
+            tp = (TakeProfitPips > 0) ? NormalizeDouble(entry + (TakeProfitPips * PipSize), _Digits) : 0;
+          } else {
+            sl = (StopLossPips > 0) ? NormalizeDouble(entry + (StopLossPips * PipSize), _Digits) : 0;
+            tp = (TakeProfitPips > 0) ? NormalizeDouble(entry - (TakeProfitPips * PipSize), _Digits) : 0;
+          }
+          if (trade.PositionModify(ticket, sl, tp)) {
+            Print(">> Initial entry Stop Loss and Take Profit set. Ticket: ", ticket, " SL: ", sl, " TP: ", tp);
+          } else {
+            Print(">> Failed to set SL/TP for initial entry. Ticket: ", ticket, " Error: ", GetLastError());
+          }
+        }
+
         if (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY)
           buyVol += PositionGetDouble(POSITION_VOLUME);
         else
