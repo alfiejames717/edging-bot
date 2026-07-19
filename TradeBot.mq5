@@ -26,19 +26,6 @@ void OnTick() {
         totalPos++;
         double entry = PositionGetDouble(POSITION_PRICE_OPEN);
 
-        // Lock structural grid boundaries once on the initial trade
-        if (UpperLevel == 0) {
-          if (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) {
-            UpperLevel = entry;
-            LowerLevel =
-                NormalizeDouble(entry - (HedgePips * PipSize), _Digits);
-          } else {
-            LowerLevel = entry;
-            UpperLevel =
-                NormalizeDouble(entry + (HedgePips * PipSize), _Digits);
-          }
-        }
-
         // If Stop Loss and Take Profit are not set for this entry/position, set them
         double currentSL = PositionGetDouble(POSITION_SL);
         double currentTP = PositionGetDouble(POSITION_TP);
@@ -79,6 +66,27 @@ void OnTick() {
     return;
   }
 
+  //Breakeven solution
+  // If we reach 10 or more trades, wait until net profit is >= $0.00, then close everything.
+  if (totalPos >= 10) {
+    double currentProfit = GetBasketProfit();
+    Comment("EMERGENCY ESCAPE MODE ACTIVE (10+ Trades) - Waiting for Breakeven. Current Profit: $", DoubleToString(currentProfit, 2));
+    
+    if (currentProfit >= 0.0) {
+      Print(">> EMERGENCY ESCAPE TRIGGERED! Basket hit breakeven ($", DoubleToString(currentProfit, 2), "). Closing all trades!");
+      CloseAllPositions();
+      DeletePendingOrders();
+      UpperLevel = 0;
+      LowerLevel = 0;
+      return;
+    }
+  }
+
+  // Safe reset
+  if (UpperLevel == 0) {
+    InitGridLevels();
+  }
+
   // 2. STABLE STEP PROGRESSION LOGIC
   if (UpperLevel > 0) {
     trade.SetExpertMagicNumber(MagicNum);
@@ -90,9 +98,8 @@ void OnTick() {
     double nextLot = 0;
     bool targetIsBuy = false;
 
-    // Establish core anchor orientation from the market volume layout
-    bool initialIsBuy =
-        (buyVol > sellVol && totalPos == 1) || (buyVol > 0 && sellVol == 0);
+    // Finding the oldest open position/first trade
+    bool initialIsBuy = IsInitialTradeBuy();
 
     // Map out strict mathematical milestones based on live position count
     if (totalPos == 1) {
@@ -107,6 +114,21 @@ void OnTick() {
     } else if (totalPos == 4) {
       nextLot = 0.12;
       targetIsBuy = initialIsBuy;
+    } else if (totalPos == 5) {
+      nextLot = 0.24;
+      targetIsBuy = !initialIsBuy;
+    } else if (totalPos == 6) {
+      nextLot = 0.48;
+      targetIsBuy = initialIsBuy;
+    } else if (totalPos == 7) {
+      nextLot = 0.96;
+      targetIsBuy = !initialIsBuy;
+    } else if (totalPos == 8) {
+      nextLot = 1.92;
+      targetIsBuy = initialIsBuy;
+    } else if (totalPos == 9) {
+      nextLot = 3.84;
+      targetIsBuy = !initialIsBuy;
     }
 
     if (nextLot > 0) {
@@ -192,6 +214,92 @@ void DeletePendingOrders() {
     if (OrderSelect(ticket) && OrderGetString(ORDER_SYMBOL) == _Symbol) {
       if (OrderGetInteger(ORDER_MAGIC) == MagicNum) {
         trade.OrderDelete(ticket);
+      }
+    }
+  }
+}
+
+// Helper function to find the direction of the initial trade
+bool IsInitialTradeBuy() {
+  datetime oldestTime = 0;
+  bool isBuy = false;
+  
+  for (int i = 0; i < PositionsTotal(); i++) {
+    ulong ticket = PositionGetTicket(i);
+    if (PositionSelectByTicket(ticket) && PositionGetString(POSITION_SYMBOL) == _Symbol) {
+      long posMagic = PositionGetInteger(POSITION_MAGIC);
+      if (posMagic == MagicNum || posMagic == 0) {
+        datetime openTime = (datetime)PositionGetInteger(POSITION_TIME);
+        
+        // Find the absolute oldest trade in this basket
+        if (oldestTime == 0 || openTime < oldestTime) {
+          oldestTime = openTime;
+          isBuy = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+        }
+      }
+    }
+  }
+  return isBuy;
+}
+
+// Safe reset absed on oldest/first trade
+void InitGridLevels() {
+  datetime oldestTime = 0;
+  double initialEntry = 0;
+  bool isBuy = false;
+  
+  for (int i = 0; i < PositionsTotal(); i++) {
+    ulong ticket = PositionGetTicket(i);
+    if (PositionSelectByTicket(ticket) && PositionGetString(POSITION_SYMBOL) == _Symbol) {
+      long posMagic = PositionGetInteger(POSITION_MAGIC);
+      if (posMagic == MagicNum || posMagic == 0) {
+        datetime openTime = (datetime)PositionGetInteger(POSITION_TIME);
+        
+        if (oldestTime == 0 || openTime < oldestTime) {
+          oldestTime = openTime;
+          isBuy = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+          initialEntry = PositionGetDouble(POSITION_PRICE_OPEN);
+        }
+      }
+    }
+  }
+  
+  if (oldestTime != 0) {
+    double PipSize = (_Digits == 3 || _Digits == 5) ? _Point * 10 : _Point;
+    if (isBuy) {
+      UpperLevel = initialEntry;
+      LowerLevel = NormalizeDouble(initialEntry - (HedgePips * PipSize), _Digits);
+    } else {
+      LowerLevel = initialEntry;
+      UpperLevel = NormalizeDouble(initialEntry + (HedgePips * PipSize), _Digits);
+    }
+    Print(">> Grid Levels Safely Initialized. Upper: ", UpperLevel, " Lower: ", LowerLevel);
+  }
+}
+
+//Calculate current net profit
+double GetBasketProfit() {
+  double totalProfit = 0;
+  for (int i = PositionsTotal() - 1; i >= 0; i--) {
+    ulong ticket = PositionGetTicket(i);
+    if (PositionSelectByTicket(ticket) && PositionGetString(POSITION_SYMBOL) == _Symbol) {
+      long posMagic = PositionGetInteger(POSITION_MAGIC);
+      if (posMagic == MagicNum || posMagic == 0) {
+        totalProfit += PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP) + PositionGetDouble(POSITION_COMMISSION);
+      }
+    }
+  }
+  return totalProfit;
+}
+
+// Force close all position
+void CloseAllPositions() {
+  for (int i = PositionsTotal() - 1; i >= 0; i--) {
+    ulong ticket = PositionGetTicket(i);
+    if (PositionSelectByTicket(ticket) && PositionGetString(POSITION_SYMBOL) == _Symbol) {
+      long posMagic = PositionGetInteger(POSITION_MAGIC);
+      if (posMagic == MagicNum || posMagic == 0) {
+        trade.PositionClose(ticket);
       }
     }
   }
