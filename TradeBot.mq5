@@ -12,6 +12,24 @@ datetime lastTradeTime = 0;
 void OnTick() {
   double buyVol = 0, sellVol = 0;
   int totalPos = 0;
+  
+  // Track pending orders count to detect when a pending order is triggered by the broker
+  static int previousPendingCount = -1;
+  int currentPendingCount = 0;
+  for (int i = 0; i < OrdersTotal(); i++) {
+    ulong ticket = OrderGetTicket(i);
+    if (OrderSelect(ticket) && OrderGetString(ORDER_SYMBOL) == _Symbol && OrderGetInteger(ORDER_MAGIC) == MagicNum) {
+      currentPendingCount++;
+    }
+  }
+  
+  // If pending orders decreased, one might have just triggered. 
+  // Trigger anti-hammer guard to wait for position to register.
+  if (previousPendingCount != -1 && currentPendingCount < previousPendingCount) {
+    lastTradeTime = TimeCurrent();
+  }
+  previousPendingCount = currentPendingCount;
+
   double PipSize = (_Digits == 3 || _Digits == 5) ? _Point * 10 : _Point;
 
   // 1. SCAN EXCLUSIVELY FOR CURRENT ASSET POSITIONS
@@ -144,8 +162,8 @@ void OnTick() {
 
       // CASE A: Price broke past or matched target coordinates -> SNIPER FORCE
       // MARKET EXECUTION
-      if ((targetIsBuy && ask >= targetPrice) ||
-          (!targetIsBuy && bid <= targetPrice)) {
+      if (!pendingExists && ((targetIsBuy && ask >= targetPrice) ||
+          (!targetIsBuy && bid <= targetPrice))) {
 
         if (TimeCurrent() - lastTradeTime < 3) {
           Comment("Anti-hammer guard active. Waiting...");
